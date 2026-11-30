@@ -23,15 +23,23 @@
 - **Utilidades:** Lombok, Spring Scheduling (`@EnableScheduling` en `UnextWebServicesApplication`)
 
 ### 1.2 Configuración del Servidor y Runtime (`application.properties`)
-- **Puerto HTTP:** `8080` (`http://localhost:8080`)
-- **Base de Datos PostgreSQL:**
-  - URL: `jdbc:postgresql://localhost:5432/unext_db`
-  - Usuario: `postgres` (`spring.jpa.hibernate.ddl-auto=update`)
+- **Puerto HTTP y CORS:**
+  - `server.port=${PORT:8080}` (local por defecto `http://localhost:8080`)
+  - `app.cors.origins=${CORS_ORIGINS:http://localhost:4200}` (lista de orígenes permitidos separados por comas)
+- **Base de Datos PostgreSQL (Local / Supabase):**
+  - `spring.datasource.url=${DB_URL:jdbc:postgresql://localhost:5432/unext_db}`
+  - `spring.datasource.username=${DB_USERNAME:postgres}`
+  - `spring.datasource.password=${DB_PASSWORD:postgres}`
+  - `spring.datasource.hikari.maximum-pool-size=${DB_POOL_SIZE:5}`
+  - `spring.jpa.hibernate.ddl-auto=${DDL_AUTO:update}`
+- **Seguridad JWT (`JwtUtil`):**
+  - `jwt.secret=${JWT_SECRET:UnextSecretKeySuperSegura2026ParaElBackendInteruniversitario}` *(en producción Render genera `JWT_SECRET`)*
+  - `jwt.expiration=86400000` (24 horas)
 - **Swagger / OpenAPI (`OpenApiConfig`):**
   - Swagger UI: `http://localhost:8080/swagger-ui.html`
   - Especificación JSON: `http://localhost:8080/v3/api-docs`
   - Esquema de seguridad: `bearerAuth` (`HTTP Bearer`, formato `JWT`)
-- **Variables desde `.env`:** `spring.config.import=optional:file:.env[.properties]`
+- **Variables desde `.env`:** `spring.config.import=optional:file:.env[.properties]` *(ignorado en Git vía `.gitignore`)*
 - **Configuración de IA (Gemini):**
   - `spring.ai.openai.base-url=https://generativelanguage.googleapis.com/v1beta/openai/`
   - `spring.ai.openai.api-key=${GEMINI_API_KEY}`
@@ -39,7 +47,7 @@
   - `spring.ai.openai.chat.temperature=0.3`
   - `spring.ai.openai.chat.max-tokens=800`
   - `spring.ai.openai.chat.reasoning-effort=low`
-- **Memoria Persistente del Agente:** tabla `SPRING_AI_CHAT_MEMORY` en `unext_db`, ventana de `20` mensajes (`MessageWindowChatMemory`), aislada por `user.getId().toString()`.
+- **Memoria Persistente del Agente:** tabla `SPRING_AI_CHAT_MEMORY` en PostgreSQL, ventana de `20` mensajes (`MessageWindowChatMemory`), aislada por `user.getId().toString()`.
 - **Entrada por Voz (Speech-to-Text Multimodal con Gemini):**
   - `app.voice.enabled=${VOICE_ENABLED:true}` *(variable de entorno opcional `VOICE_ENABLED`)*
   - `spring.servlet.multipart.max-file-size=10MB`, `spring.servlet.multipart.max-request-size=11MB`
@@ -53,21 +61,34 @@
   - `AccountCleanupService`: Cron `0 0 3 * * ?` (diario 03:00 AM): elimina perfiles y usuarios de `RECRUITER` e `INSTITUTION` con `isVerified = false` tras 7 días de antigüedad.
   - `FeedPostService.purgeExpiredPosts`: Cron `0 0 * * * ?` (cada hora): purga en cascada JPA únicamente las publicaciones normales vencidas (`isImportant = false` y `expiresAt <= now`), conservando intactas las publicaciones importantes (`expiresAt = null`).
 
-### 1.3 Estructura de Paquetes (`com.nextworks.unextwebservices`)
+### 1.3 Estructura de Paquetes (`com.nextworks.unextwebservices`) y Archivos de Despliegue
 ```text
+├── Dockerfile        # Build multi-stage (maven:3.9-eclipse-temurin-21 -> eclipse-temurin:21-jre)
+├── .dockerignore     # Excluye target/, .git/, .idea/, .env, *.md
+├── .env.example      # Plantilla de variables de entorno sin secretos
+├── render.yaml       # Blueprint de Render (Docker free tier + /api/health)
 src/main/java/com/nextworks/unextwebservices/
 ├── agent/
 │   ├── mcp/          # UnextMcpProvider (@McpResource, @McpPrompt)
 │   ├── rag/          # UnextRagAdvisor (CallAdvisor)
 │   └── tools/        # AgentRuleGuard, PostulantTools, RecruiterTools, InstitutionTools
 ├── config/           # AgentConfig, McpServerConfig, OpenApiConfig
-├── controller/       # 13 controladores REST
+├── controller/       # 14 controladores REST (incluye HealthController)
 ├── dto/              # Request/Response DTOs agrupados por dominio
 ├── entity/           # Entidades JPA + entity/enums/
 ├── repository/       # 19 interfaces JpaRepository
 ├── security/         # SecurityConfig, JwtAuthenticationFilter, JwtUtil
 └── service/          # Lógica de negocio + RagContextService + AgentService
 ```
+
+### 1.4 Despliegue en Render + Docker + Supabase
+- **`Dockerfile`:** Compila el proyecto con `maven:3.9-eclipse-temurin-21` (`mvn -B -q -DskipTests package`), selecciona el JAR ejecutable de Spring Boot en `target/` (excluyendo `*-plain.jar`) y lo ejecuta en `eclipse-temurin:21-jre` (`EXPOSE 8080`, `ENTRYPOINT ["java", "-jar", "app.jar"]`).
+- **`.dockerignore`:** Excluye `target/`, `.git/`, `.idea/`, `.env` y `*.md` del contexto de construcción Docker.
+- **`.env.example`:** Plantilla local documentada con `PORT`, `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `DB_POOL_SIZE`, `DDL_AUTO`, `JWT_SECRET`, `CORS_ORIGINS`, `GEMINI_API_KEY` y `VOICE_ENABLED`.
+- **`render.yaml`:** Blueprint para servicio web `unext-web-services` (`runtime: docker`, `plan: free`, `healthCheckPath: /api/health`):
+  - Secretos manuales (`sync: false`): `DB_URL`, `DB_USERNAME`, `DB_PASSWORD`, `GEMINI_API_KEY`.
+  - Autogenerado (`generateValue: true`): `JWT_SECRET`.
+  - Valores fijos: `CORS_ORIGINS=https://unext-app.netlify.app`, `DB_POOL_SIZE="5"`, `DDL_AUTO="update"`, `VOICE_ENABLED="true"`, `JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=70 -XX:+UseSerialGC"`.
 
 ---
 
@@ -81,12 +102,13 @@ src/main/java/com/nextworks/unextwebservices/
   - Token expirado $\rightarrow$ `{"error":"Token expirado. Vuelve a hacer login."}`
   - Token inválido/malformado $\rightarrow$ `{"error":"Token inválido. Copia el JWT completo, en una sola línea."}`
 - **Rutas públicas (`permitAll`):**
+  - `/api/health`
   - `/api/auth/**`
   - `/swagger-ui/**`, `/swagger-ui.html`, `/v3/api-docs/**`, `/v3/api-docs`, `/swagger-resources/**`, `/webjars/**`
   - `/error`
 - **Aislamiento de identidad:** Ningún endpoint protegido acepta `userId` en el body para suplantar al usuario autenticado; el backend extrae siempre `User` desde `Authentication` (`SecurityContextHolder` / JWT) y valida `@PreAuthorize` (`@EnableMethodSecurity`).
 - **CORS permitido (`SecurityConfig`):**
-  - Orígenes: `http://localhost:3000`, `http://localhost:5173`, `http://localhost:4200`
+  - Orígenes: leídos dinámicamente desde `app.cors.origins=${CORS_ORIGINS:http://localhost:4200}` (separados por comas, sin espacios; en Render configurado a `https://unext-app.netlify.app`).
   - Métodos: `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS`
   - Headers: `Authorization`, `Content-Type`, `Accept`
   - `allowCredentials`: `true`
@@ -126,7 +148,15 @@ src/main/java/com/nextworks/unextwebservices/
 
 ## 4. Inventario Completo de Endpoints REST y Contratos DTO
 
-> **Nota de estructura de controladores:** En el backend existen exactamente **13 controladores**. Los endpoints de directorios públicos están integrados en `ProfileController` (no existe `DirectoryController`) y el muro social está en `FeedPostController` (no `FeedController`).
+> **Nota de estructura de controladores:** En el backend existen exactamente **14 controladores**. Los endpoints de directorios públicos están integrados en `ProfileController` (no existe `DirectoryController`) y el muro social está en `FeedPostController` (no `FeedController`).
+
+---
+
+### 4.0 `HealthController` — `/api/health` (Público)
+
+| Método | Ruta | Seguridad | Retorno |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/api/health` | Público (`permitAll`) | `200 OK` — `{"status":"UP"}` (`Map<String, String>`) |
 
 ---
 

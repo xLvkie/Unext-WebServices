@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: unext-web-services
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: DB_URL
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: https://unext-app.netlify.app
+      - key: DB_POOL_SIZE
+        value: "5"
+      - key: DDL_AUTO
+        value: "update"
+      - key: VOICE_ENABLED
+        value: "true"
+      - key: JAVA_TOOL_OPTIONS
+        value: "-XX:MaxRAMPercentage=70 -XX:+UseSerialGC"
