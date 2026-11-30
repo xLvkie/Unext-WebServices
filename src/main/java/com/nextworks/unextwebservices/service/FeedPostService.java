@@ -4,11 +4,13 @@ import com.nextworks.unextwebservices.dto.feed.FeedCommentRequestDTO;
 import com.nextworks.unextwebservices.dto.feed.FeedCommentResponseDTO;
 import com.nextworks.unextwebservices.dto.feed.FeedPostRequestDTO;
 import com.nextworks.unextwebservices.dto.feed.FeedPostResponseDTO;
+import com.nextworks.unextwebservices.dto.feed.FeedPostUpdateDTO;
 import com.nextworks.unextwebservices.entity.*;
 import com.nextworks.unextwebservices.entity.enums.Role;
 import com.nextworks.unextwebservices.repository.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -41,6 +43,59 @@ public class FeedPostService {
         };
     }
 
+    private String getRoleDisplayName(Role role) {
+        return switch (role) {
+            case POSTULANT -> "Postulante";
+            case RECRUITER -> "Reclutador / Empresa";
+            case INSTITUTION -> "Institución";
+        };
+    }
+
+    private void validateImportantPostQuota(User user, UUID excludingPostId) {
+        int maxAllowed = getMaxImportantPostsForRole(user.getRole());
+        long currentImportant = excludingPostId == null
+                ? feedPostRepository.countByAuthorIdAndIsImportantTrue(user.getId())
+                : feedPostRepository.countByAuthorIdAndIsImportantTrueAndIdNot(user.getId(), excludingPostId);
+        if (currentImportant >= maxAllowed) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Has alcanzado el límite máximo de " + maxAllowed
+                            + " publicaciones importantes activas para tu segmento ("
+                            + getRoleDisplayName(user.getRole())
+                            + "). Desmarca una publicación importante antes de destacar otra."
+            );
+        }
+    }
+
+    private void applyImportantState(FeedPost post, User author, boolean targetImportant) {
+        boolean currentlyImportant = Boolean.TRUE.equals(post.getIsImportant());
+        if (targetImportant) {
+            if (!currentlyImportant) {
+                validateImportantPostQuota(author, post.getId());
+            }
+            post.setIsImportant(true);
+            post.setExpiresAt(null);
+        } else {
+            post.setIsImportant(false);
+            if (currentlyImportant || post.getExpiresAt() == null) {
+                post.setExpiresAt(LocalDateTime.now().plusDays(DEFAULT_TTL_DAYS));
+            }
+        }
+    }
+
+    private List<String> sanitizeMediaUrls(List<String> mediaUrls) {
+        if (mediaUrls == null) {
+            return new ArrayList<>();
+        }
+        List<String> sanitized = new ArrayList<>();
+        for (String url : mediaUrls) {
+            if (url != null && !url.isBlank()) {
+                sanitized.add(url.trim());
+            }
+        }
+        return sanitized;
+    }
+
     // 1. CREAR PUBLICACIÓN
     @Transactional
     public FeedPostResponseDTO createPost(String email, FeedPostRequestDTO request) {
@@ -52,26 +107,65 @@ public class FeedPostService {
 
         boolean markImportant = Boolean.TRUE.equals(request.getIsImportant());
         if (markImportant) {
-            int maxAllowed = getMaxImportantPostsForRole(user.getRole());
-            long currentImportant = feedPostRepository.countByAuthorIdAndIsImportantTrue(user.getId());
-            if (currentImportant >= maxAllowed) {
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "Has alcanzado tu límite de " + maxAllowed + " publicaciones importantes para tu tipo de cuenta."
-                );
-            }
+            validateImportantPostQuota(user, null);
         }
 
         FeedPost post = FeedPost.builder()
                 .author(user)
                 .content(request.getContent().trim())
-                .mediaUrls(request.getMediaUrls() != null ? request.getMediaUrls() : new ArrayList<>())
+                .mediaUrls(sanitizeMediaUrls(request.getMediaUrls()))
                 .isImportant(markImportant)
                 .expiresAt(markImportant ? null : LocalDateTime.now().plusDays(DEFAULT_TTL_DAYS))
                 .build();
 
-        feedPostRepository.save(post);
-        return mapToDTO(post, user.getId());
+        FeedPost saved = feedPostRepository.saveAndFlush(post);
+        return mapToDTO(saved, user.getId());
+    }
+
+    // 1B. EDITAR PUBLICACIÓN (Texto, media y/o estado importante)
+    @Transactional
+    public FeedPostResponseDTO updatePost(UUID postId, String email, FeedPostUpdateDTO request) {
+        User currentUser = userRepository.findByEmail(email)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Usuario no encontrado"));
+
+        purgeExpiredPosts();
+
+        FeedPost post = feedPostRepository.findById(postId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Publicación no encontrada"));
+
+        if (!post.getAuthor().getId().equals(currentUser.getId())) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "No tienes permiso para editar esta publicación");
+        }
+
+        if (request == null || (request.getContent() == null && request.getMediaUrls() == null && request.getIsImportant() == null)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Debes enviar al menos un campo para actualizar la publicación");
+        }
+
+        if (request.getContent() != null) {
+            String trimmed = request.getContent().trim();
+            if (trimmed.isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "El contenido de la publicación no puede estar vacío");
+            }
+            post.setContent(trimmed);
+        }
+
+        if (request.getMediaUrls() != null) {
+            if (post.getMediaUrls() == null) {
+                post.setMediaUrls(new ArrayList<>());
+            } else {
+                post.getMediaUrls().clear();
+            }
+            post.getMediaUrls().addAll(sanitizeMediaUrls(request.getMediaUrls()));
+        }
+
+        if (request.getIsImportant() != null) {
+            applyImportantState(post, currentUser, request.getIsImportant());
+        } else if (Boolean.TRUE.equals(post.getIsImportant())) {
+            post.setExpiresAt(null);
+        }
+
+        FeedPost saved = feedPostRepository.saveAndFlush(post);
+        return mapToDTO(saved, currentUser.getId());
     }
 
     // 2. OBTENER EL FEED GENERAL (Purga expirados antes de listar)
@@ -117,8 +211,15 @@ public class FeedPostService {
     // 3C. MARCAR O DESMARCAR PUBLICACIÓN COMO IMPORTANTE (PIN / UNPIN)
     @Transactional
     public FeedPostResponseDTO toggleImportant(UUID postId, String email) {
+        return toggleImportant(postId, email, null);
+    }
+
+    @Transactional
+    public FeedPostResponseDTO toggleImportant(UUID postId, String email, Boolean requestedImportant) {
         User currentUser = userRepository.findByEmail(email)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Usuario no encontrado"));
+
+        purgeExpiredPosts();
 
         FeedPost post = feedPostRepository.findById(postId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Publicación no encontrada"));
@@ -127,26 +228,13 @@ public class FeedPostService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Solo puedes destacar tus propias publicaciones");
         }
 
-        boolean nextState = !Boolean.TRUE.equals(post.getIsImportant());
-        if (nextState) {
-            int maxAllowed = getMaxImportantPostsForRole(currentUser.getRole());
-            long currentImportant = feedPostRepository.countByAuthorIdAndIsImportantTrue(currentUser.getId());
-            if (currentImportant >= maxAllowed) {
-                throw new ResponseStatusException(
-                        HttpStatus.BAD_REQUEST,
-                        "Solo puedes tener hasta " + maxAllowed + " publicaciones importantes. Desmarca una primero."
-                );
-            }
-            post.setIsImportant(true);
-            post.setExpiresAt(null); // No se borra mientras sea importante
-        } else {
-            post.setIsImportant(false);
-            // Al quitarla de importantes, se le asignan 7 días de vida a partir de ahora
-            post.setExpiresAt(LocalDateTime.now().plusDays(DEFAULT_TTL_DAYS));
-        }
+        boolean nextState = requestedImportant != null
+                ? requestedImportant
+                : !Boolean.TRUE.equals(post.getIsImportant());
+        applyImportantState(post, currentUser, nextState);
 
-        feedPostRepository.save(post);
-        return mapToDTO(post, currentUser.getId());
+        FeedPost saved = feedPostRepository.saveAndFlush(post);
+        return mapToDTO(saved, currentUser.getId());
     }
 
     // 4. DAR O QUITAR "ME GUSTA" (TOGGLE LIKE)
@@ -256,9 +344,14 @@ public class FeedPostService {
         feedCommentRepository.delete(comment);
     }
 
+    @Scheduled(cron = "0 0 * * * ?")
     @Transactional
-    protected void purgeExpiredPosts() {
-        feedPostRepository.deleteExpiredPosts(LocalDateTime.now());
+    public void purgeExpiredPosts() {
+        List<FeedPost> expired = feedPostRepository.findExpiredNormalPosts(LocalDateTime.now());
+        if (!expired.isEmpty()) {
+            feedPostRepository.deleteAll(expired);
+            feedPostRepository.flush();
+        }
     }
 
     /* ==========================================================
@@ -350,6 +443,7 @@ public class FeedPostService {
                 .anyMatch(u -> u.getId().equals(currentUserId));
 
         long commentsCount = feedCommentRepository.countByPostId(post.getId());
+        boolean important = Boolean.TRUE.equals(post.getIsImportant());
 
         return FeedPostResponseDTO.builder()
                 .id(post.getId())
@@ -361,12 +455,12 @@ public class FeedPostService {
                 .authorAvatarUrl(info.avatarUrl())
                 .isAuthorVerified(info.isVerified())
                 .content(post.getContent())
-                .mediaUrls(post.getMediaUrls())
+                .mediaUrls(post.getMediaUrls() != null ? new ArrayList<>(post.getMediaUrls()) : new ArrayList<>())
                 .likesCount(post.getLikedByUsers().size())
                 .commentsCount(commentsCount)
                 .likedByMe(likedByMe)
-                .isImportant(Boolean.TRUE.equals(post.getIsImportant()))
-                .expiresAt(post.getExpiresAt())
+                .isImportant(important)
+                .expiresAt(important ? null : post.getExpiresAt())
                 .createdAt(post.getCreatedAt())
                 .build();
     }
