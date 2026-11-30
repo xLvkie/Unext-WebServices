@@ -40,6 +40,9 @@
   - `spring.ai.openai.chat.max-tokens=800`
   - `spring.ai.openai.chat.reasoning-effort=low`
 - **Memoria Persistente del Agente:** tabla `SPRING_AI_CHAT_MEMORY` en `unext_db`, ventana de `20` mensajes (`MessageWindowChatMemory`), aislada por `user.getId().toString()`.
+- **Entrada por Voz (Speech-to-Text Multimodal con Gemini):**
+  - `app.voice.enabled=${VOICE_ENABLED:true}` *(variable de entorno opcional `VOICE_ENABLED`)*
+  - `spring.servlet.multipart.max-file-size=10MB`, `spring.servlet.multipart.max-request-size=11MB`
 - **Servidor MCP (`spring-ai-starter-mcp-server-webmvc`):**
   - `spring.ai.mcp.server.enabled=true`
   - `spring.ai.mcp.server.name=unext-mcp-server`, `version=1.0.0`
@@ -437,6 +440,7 @@ src/main/java/com/nextworks/unextwebservices/
 | `POST` | `/api/agent/postulant/talent-analysis` | `POSTULANT` | `TalentAnalysisRequestDTO` *(opcional)* | `TalentAnalysisResponseDTO` |
 | `POST` | `/api/agent/recruiter/design-job` | `RECRUITER` | `JobDesignRequestDTO` | `JobBlueprintSuggestionDTO` |
 | `POST` | `/api/agent/institution/employability-insights` | `INSTITUTION` | `EmployabilityInsightsRequestDTO` *(opcional)* | `EmployabilityInsightsResponseDTO` |
+| `POST` | `/api/agent/voice` | Autenticado (`@PreAuthorize("isAuthenticated()")`) | `multipart/form-data`: `@RequestParam("audio") MultipartFile` *(máx. 10 MB: `audio/webm`, `audio/mp4`, `audio/ogg`, `audio/wav`)* | `VoiceChatResponseDTO` |
 
 #### Contratos DTO exactos de `dto/agent/` (Java `record`)
 
@@ -463,6 +467,9 @@ src/main/java/com/nextworks/unextwebservices/
     - `focusQuestion`: `String` (`@Size(max = 1000)`, `@JsonAlias({"question", "message"})`)
 11. **`EmployabilityInsightsResponseDTO`:**
     - `institutionName`: `String`, `careerFilter`: `String`, `totalVerifiedStudents`: `long`, `totalHiredStudents`: `long`, `totalActiveAgreements`: `long`, `totalEndorsedCompanies`: `long`, `employabilityRate`: `double`, `executiveSummary`: `String`, `keyFindings`: `List<String>`, `strategicRecommendations`: `List<String>`
+12. **`VoiceChatResponseDTO`:**
+    - `transcript`: `String` *(texto transcrito en español desde el audio)*
+    - `reply`: `String` *(respuesta generada por `AgentService.chat(...)`)*
 
 ---
 
@@ -483,16 +490,22 @@ src/main/java/com/nextworks/unextwebservices/
      - `RECRUITER` $\rightarrow$ `RecruiterTools`: `consultarMisVacantesEmpresa`, `consultarConveniosEmpresa`.
      - `INSTITUTION` $\rightarrow$ `InstitutionTools`: `consultarEstadisticasEmpleabilidadInstitucion`, `consultarPendientesInstitucion`.
    - Además, `AgentService` reintenta automáticamente con `gemini-3.5-flash-lite` si la API devuelve un error `503`.
+5. **Entrada por Voz Multimodal (`AgentService.transcribeAndChat`):**
+   - Valida `app.voice.enabled` (`VOICE_ENABLED`), archivo no vacío (máx. 10 MB) y normaliza el `MIME` (`audio/webm`, `audio/mp4`, `audio/ogg`, `audio/wav`, limpiando parámetros como `;codecs=opus`).
+   - Envía el audio codificado en Base64 vía `RestClient` al endpoint multimodal de Gemini (`https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={apiKey}`) usando `${GEMINI_API_KEY}` para obtener la transcripción exacta en español.
+   - Pasa el texto transcrito directamente a `AgentService.chat(user, transcript)`, conservando las Tools por segmento, RAG y memoria persistente `SPRING_AI_CHAT_MEMORY`, y devuelve `VoiceChatResponseDTO(transcript, reply)`.
 
 ### 5.2 Separación Explícita: Frontend Angular vs Clientes MCP Externos
 
 #### A. Endpoints para el Frontend Angular (`Unext-WebApplication`)
-El frontend en Angular **únicamente** debe consumir los endpoints REST bajo `/api/agent/**` con `Authorization: Bearer <JWT>` y `Content-Type: application/json`:
-- **Todos los roles (`POSTULANT`, `RECRUITER`, `INSTITUTION`):**
+El frontend en Angular **únicamente** debe consumir los endpoints REST bajo `/api/agent/**` con `Authorization: Bearer <JWT>`:
+- **Todos los roles (`POSTULANT`, `RECRUITER`, `INSTITUTION`, `Content-Type: application/json`):**
   - `POST /api/agent/chat` *(asistente flotante / chat con memoria persistente)*
   - `POST /api/agent/suggest` *(sugerencias estructuradas de vacantes)*
   - `POST /api/agent/optimize-bio` *(botón "Optimizar con IA" en el editor de biografía/descripción)*
-- **Solo `POSTULANT`:**
+- **Todos los roles autenticados (`POSTULANT`, `RECRUITER`, `INSTITUTION`, `Content-Type: multipart/form-data` con campo `audio`):**
+  - `POST /api/agent/voice` *(grabación de voz desde el navegador: transcribe con Gemini y responde con `chat`, devolviendo `{ transcript, reply }`)*
+- **Solo `POSTULANT` (`Content-Type: application/json`):**
   - `POST /api/agent/postulant/talent-analysis` *(diagnóstico de brecha de habilidades en perfil/talento)*
 - **Solo `RECRUITER`:**
   - `POST /api/agent/recruiter/design-job` *(asistente de creación de vacantes; devuelve `JobBlueprintSuggestionDTO` para autocompletar el formulario)*
@@ -516,3 +529,11 @@ El endpoint **`POST /mcp`** (`McpServerConfig` + `UnextMcpProvider`) implementa 
     - `unext-design-job` (`prompt` requerido)
     - `unext-talent-analysis` (`targetRole` opcional)
     - `unext-employability-insights` (`career` opcional)
+
+---
+
+## 6. Regla Permanente de Mantenimiento de `AGENTS.md`
+
+> **Obligatorio:** `AGENTS.md` es la memoria técnica viva y contrato único de verdad entre `Unext-WebServices` (backend) y `Unext-WebApplication` (frontend Angular).
+>
+> Tras **cada nueva funcionalidad, endpoint, DTO, enumeración, variable de configuración o modificación estructural**, se debe actualizar este archivo `AGENTS.md` dentro del mismo cambio antes de dar la tarea por finalizada, verificando siempre que rutas, verbos HTTP, anotaciones `@PreAuthorize`, nombres de campos JSON y variables de entorno coincidan exactamente con el código fuente real.

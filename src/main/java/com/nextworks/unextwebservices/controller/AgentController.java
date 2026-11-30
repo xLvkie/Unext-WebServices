@@ -12,6 +12,7 @@ import com.nextworks.unextwebservices.dto.agent.JobDesignRequestDTO;
 import com.nextworks.unextwebservices.dto.agent.JobSuggestionListDTO;
 import com.nextworks.unextwebservices.dto.agent.TalentAnalysisRequestDTO;
 import com.nextworks.unextwebservices.dto.agent.TalentAnalysisResponseDTO;
+import com.nextworks.unextwebservices.dto.agent.VoiceChatResponseDTO;
 import com.nextworks.unextwebservices.entity.User;
 import com.nextworks.unextwebservices.entity.enums.Role;
 import com.nextworks.unextwebservices.service.AgentService;
@@ -19,9 +20,12 @@ import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 @Tag(name = "13. Agente IA UNEXT", description = "Agente conversacional con memoria en PostgreSQL, RAG, Tools y casos de uso por segmento")
 @RestController
@@ -99,5 +103,16 @@ public class AgentController {
         String career = req != null ? req.career() : null;
         String focusQuestion = req != null ? req.focusQuestion() : null;
         return agentService.generateEmployabilityInsights(user, career, focusQuestion);
+    }
+
+    @Operation(summary = "Entrada por voz (Speech-to-Text multimodal con Gemini + respuesta del Agente IA)")
+    @PreAuthorize("isAuthenticated()")
+    @PostMapping(value = "/voice", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<VoiceChatResponseDTO> voiceChat(
+            Authentication authentication,
+            @RequestParam("audio") MultipartFile audio
+    ) {
+        User user = agentRuleGuard.extractAuthenticatedUser(authentication);
+        return ResponseEntity.ok(agentService.transcribeAndChat(user, audio));
     }
 }
