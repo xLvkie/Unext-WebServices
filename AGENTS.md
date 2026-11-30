@@ -49,8 +49,9 @@
   - `spring.ai.mcp.server.type=SYNC`
   - `spring.ai.mcp.server.protocol=STATELESS`
   - Endpoint HTTP MCP: `POST /mcp` (`spring.ai.mcp.server.streamable-http.mcp-endpoint=/mcp`)
-- **Tarea Programada (`AccountCleanupService`):**
-  - Cron `0 0 3 * * ?` (diario 03:00 AM): elimina perfiles y usuarios de `RECRUITER` e `INSTITUTION` con `isVerified = false` tras 7 días de antigüedad.
+- **Tareas Programadas:**
+  - `AccountCleanupService`: Cron `0 0 3 * * ?` (diario 03:00 AM): elimina perfiles y usuarios de `RECRUITER` e `INSTITUTION` con `isVerified = false` tras 7 días de antigüedad.
+  - `FeedPostService.purgeExpiredPosts`: Cron `0 0 * * * ?` (cada hora): purga en cascada JPA únicamente las publicaciones normales vencidas (`isImportant = false` y `expiresAt <= now`), conservando intactas las publicaciones importantes (`expiresAt = null`).
 
 ### 1.3 Estructura de Paquetes (`com.nextworks.unextwebservices`)
 ```text
@@ -96,8 +97,8 @@ src/main/java/com/nextworks/unextwebservices/
 2. **Propiedades `boolean` primitivos vs `Boolean` en DTOs de respuesta:**
    - Lombok genera getters `isXxx()` para `boolean` primitivos, por lo que **Jackson elimina el prefijo `is`** en el JSON serializado:
      - `NetworkPersonCardDTO`: los campos Java `boolean isVerified` y `boolean isFollowing` se serializan en JSON como **`verified`** y **`following`** (y `boolean canConnect` como `canConnect`).
-     - `FeedPostResponseDTO`: `boolean isImportant` se serializa en JSON como **`important`** (y `boolean likedByMe` como `likedByMe`), mientras que `Boolean isAuthorVerified` conserva **`isAuthorVerified`**.
-   - Todos los campos declarados con el wrapper **`Boolean`** conservan el prefijo `is` en JSON (`isProfileCompleted`, `isVerified`, `isInstitutionVerified`, `isValidated`, `isRead`, `isActive`, `isTopSkill`, `isValidatedByInstitution`, `isAuthorVerified`).
+     - `FeedPostResponseDTO`: `Boolean isImportant` anotado con `@JsonProperty("isImportant")` serializa siempre como **`isImportant`** (sin duplicar `"important"`), `Boolean isAuthorVerified` conserva **`isAuthorVerified`** y `boolean likedByMe` serializa como `likedByMe`. En entrada (`FeedPostRequestDTO`, `FeedPostUpdateDTO`, `FeedPostImportantRequestDTO`), se acepta `"isImportant"` como campo canónico y `"important"` vía `@JsonAlias`.
+   - Todos los campos declarados con el wrapper **`Boolean`** conservan el prefijo `is` en JSON (`isProfileCompleted`, `isVerified`, `isInstitutionVerified`, `isValidated`, `isRead`, `isActive`, `isTopSkill`, `isValidatedByInstitution`, `isAuthorVerified`, `isImportant`).
 3. **Endpoints que devuelven texto plano (`text/plain`):**
    - Los endpoints con retorno `ResponseEntity<String>` devuelven texto plano, NO JSON. En Angular `HttpClient` deben consumirse con `{ responseType: 'text' }`.
 4. **Endpoints `204 No Content`:**
@@ -398,18 +399,25 @@ src/main/java/com/nextworks/unextwebservices/
 | `GET` | `/api/feed` | — | `List<FeedPostResponseDTO>` |
 | `GET` | `/api/feed/user/{authorUserId}` | `authorUserId` (`UUID`) | `List<FeedPostResponseDTO>` |
 | `GET` | `/api/feed/user/{authorUserId}/important` | `authorUserId` (`UUID`) | `List<FeedPostResponseDTO>` |
+| `PUT` | `/api/feed/{postId}` | `postId` (`UUID`), `FeedPostUpdateDTO` | `FeedPostResponseDTO` |
 | `POST` | `/api/feed/{postId}/like` | `postId` (`UUID`) | `FeedPostResponseDTO` |
-| `PATCH` | `/api/feed/{postId}/important` | `postId` (`UUID`) | `FeedPostResponseDTO` |
+| `PATCH` | `/api/feed/{postId}/important` | `postId` (`UUID`), `FeedPostImportantRequestDTO` *(body opcional)* | `FeedPostResponseDTO` |
 | `DELETE` | `/api/feed/{postId}` | `postId` (`UUID`) | `String` (`text/plain`) |
 | `POST` | `/api/feed/{postId}/comments` | `postId` (`UUID`), `FeedCommentRequestDTO` | `FeedCommentResponseDTO` |
 | `GET` | `/api/feed/{postId}/comments` | `postId` (`UUID`) | `List<FeedCommentResponseDTO>` |
 | `DELETE` | `/api/feed/comments/{commentId}` | `commentId` (`UUID`) | `String` (`text/plain`) |
 
-- **`FeedPostRequestDTO`:** `content` (`String`, `@NotBlank`), `mediaUrls` (`List<String>`), `isImportant` (`Boolean`)
+- **`FeedPostRequestDTO`:** `content` (`String`, `@NotBlank`), `mediaUrls` (`List<String>`), `isImportant` (`Boolean`, `@JsonProperty("isImportant")`, acepta `"important"` vía `@JsonAlias`)
+- **`FeedPostUpdateDTO`:** `content` (`String`, opcional; no puede enviarse en blanco), `mediaUrls` (`List<String>`, opcional), `isImportant` (`Boolean`, opcional; `@JsonProperty("isImportant")`, acepta `"important"` vía `@JsonAlias`)
+- **`FeedPostImportantRequestDTO`** *(body opcional en `PATCH /api/feed/{postId}/important`; si se omite alterna el estado actual)*: `isImportant` (`Boolean`, `@JsonProperty("isImportant")`, acepta `"important"` vía `@JsonAlias`)
 - **`FeedPostResponseDTO`:**
-  - `id` (`UUID`), `authorUserId` (`UUID`), `authorProfileId` (`UUID`), `authorRole` (`String`), `authorName`, `authorHeadline`, `authorAvatarUrl`, `isAuthorVerified` (`Boolean`), `content`, `mediaUrls` (`List<String>`), `likesCount` (`int`), `commentsCount` (`long`), `likedByMe` (`boolean`), **`important`** (`boolean` en Java: `isImportant`), `expiresAt` (`LocalDateTime`), `createdAt` (`LocalDateTime`)
+  - `id` (`UUID`), `authorUserId` (`UUID`), `authorProfileId` (`UUID`), `authorRole` (`String`), `authorName`, `authorHeadline`, `authorAvatarUrl`, `isAuthorVerified` (`Boolean`), `content`, `mediaUrls` (`List<String>`), `likesCount` (`int`), `commentsCount` (`long`), `likedByMe` (`boolean`), **`isImportant`** (`Boolean`, `@JsonProperty("isImportant")`), `expiresAt` (`LocalDateTime`), `createdAt` (`LocalDateTime`)
 - **`FeedCommentRequestDTO`:** `content` (`String`, `@NotBlank`)
 - **`FeedCommentResponseDTO`:** `id` (`UUID`), `postId` (`UUID`), `authorUserId` (`UUID`), `authorProfileId` (`UUID`), `authorRole` (`String`), `authorName`, `authorHeadline`, `authorAvatarUrl`, `isAuthorVerified` (`Boolean`), `content`, `createdAt` (`LocalDateTime`)
+- **Reglas de publicaciones importantes y expiración (`FeedPostService`):**
+  - **Cuotas máximas activas por segmento:** `POSTULANT` = **3**, `RECRUITER` = **5**, `INSTITUTION` = **6** (superar el límite devuelve `400 Bad Request` indicando el límite del segmento).
+  - **Expiración (`expiresAt`):** `null` (permanente) mientras `isImportant = true`; **7 días** desde la creación o desde que se desmarca como importante (`isImportant = false`).
+  - **Autoría:** `PUT /api/feed/{postId}`, `PATCH /api/feed/{postId}/important` y `DELETE /api/feed/{postId}` validan que el `userId` del JWT sea el autor (`403 Forbidden` en caso contrario).
 
 ---
 

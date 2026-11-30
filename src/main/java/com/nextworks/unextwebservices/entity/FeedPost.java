@@ -68,10 +68,21 @@ public class FeedPost {
 
     @PrePersist
     protected void onCreate() {
+        normalizeImportantAndExpiration();
+    }
+
+    @PreUpdate
+    protected void onUpdate() {
+        normalizeImportantAndExpiration();
+    }
+
+    private void normalizeImportantAndExpiration() {
         if (this.isImportant == null) {
             this.isImportant = false;
         }
-        if (!this.isImportant && this.expiresAt == null) {
+        if (Boolean.TRUE.equals(this.isImportant)) {
+            this.expiresAt = null;
+        } else if (this.expiresAt == null) {
             this.expiresAt = LocalDateTime.now().plusDays(7);
         }
     }

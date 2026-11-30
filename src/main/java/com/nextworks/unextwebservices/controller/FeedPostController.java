@@ -2,18 +2,22 @@ package com.nextworks.unextwebservices.controller;
 
 import com.nextworks.unextwebservices.dto.feed.FeedCommentRequestDTO;
 import com.nextworks.unextwebservices.dto.feed.FeedCommentResponseDTO;
+import com.nextworks.unextwebservices.dto.feed.FeedPostImportantRequestDTO;
 import com.nextworks.unextwebservices.dto.feed.FeedPostRequestDTO;
 import com.nextworks.unextwebservices.dto.feed.FeedPostResponseDTO;
+import com.nextworks.unextwebservices.dto.feed.FeedPostUpdateDTO;
 import com.nextworks.unextwebservices.entity.User;
 import com.nextworks.unextwebservices.service.FeedPostService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 import java.util.List;
 import java.util.UUID;
@@ -26,14 +30,20 @@ public class FeedPostController {
 
     private final FeedPostService feedPostService;
 
+    private User extractUser(Authentication authentication) {
+        if (authentication == null || !(authentication.getPrincipal() instanceof User user)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Usuario no autenticado");
+        }
+        return user;
+    }
+
     @Operation(summary = "Crear una publicación en el feed")
     @PreAuthorize("hasAnyAuthority('POSTULANT', 'RECRUITER', 'INSTITUTION')")
     @PostMapping
     public ResponseEntity<FeedPostResponseDTO> createPost(
             Authentication authentication,
             @Valid @RequestBody FeedPostRequestDTO request) {
-        User user = (User) authentication.getPrincipal();
-        assert user != null;
+        User user = extractUser(authentication);
         return ResponseEntity.ok(feedPostService.createPost(user.getEmail(), request));
     }
 
@@ -41,8 +51,7 @@ public class FeedPostController {
     @PreAuthorize("hasAnyAuthority('POSTULANT', 'RECRUITER', 'INSTITUTION')")
     @GetMapping
     public ResponseEntity<List<FeedPostResponseDTO>> getGlobalFeed(Authentication authentication) {
-        User user = (User) authentication.getPrincipal();
-        assert user != null;
+        User user = extractUser(authentication);
         return ResponseEntity.ok(feedPostService.getGlobalFeed(user.getEmail()));
     }
 
@@ -52,9 +61,19 @@ public class FeedPostController {
     public ResponseEntity<List<FeedPostResponseDTO>> getPostsByUser(
             Authentication authentication,
             @PathVariable UUID authorUserId) {
-        User user = (User) authentication.getPrincipal();
-        assert user != null;
+        User user = extractUser(authentication);
         return ResponseEntity.ok(feedPostService.getPostsByUser(authorUserId, user.getEmail()));
+    }
+
+    @Operation(summary = "Editar el texto, media o estado importante de una publicación propia")
+    @PreAuthorize("hasAnyAuthority('POSTULANT', 'RECRUITER', 'INSTITUTION')")
+    @PutMapping("/{postId}")
+    public ResponseEntity<FeedPostResponseDTO> updatePost(
+            Authentication authentication,
+            @PathVariable UUID postId,
+            @Valid @RequestBody FeedPostUpdateDTO request) {
+        User user = extractUser(authentication);
+        return ResponseEntity.ok(feedPostService.updatePost(postId, user.getEmail(), request));
     }
 
     @Operation(summary = "Dar o quitar 'Me gusta' a una publicación")
@@ -63,8 +82,7 @@ public class FeedPostController {
     public ResponseEntity<FeedPostResponseDTO> toggleLike(
             Authentication authentication,
             @PathVariable UUID postId) {
-        User user = (User) authentication.getPrincipal();
-        assert user != null;
+        User user = extractUser(authentication);
         return ResponseEntity.ok(feedPostService.toggleLike(postId, user.getEmail()));
     }
 
@@ -74,8 +92,7 @@ public class FeedPostController {
     public ResponseEntity<String> deletePost(
             Authentication authentication,
             @PathVariable UUID postId) {
-        User user = (User) authentication.getPrincipal();
-        assert user != null;
+        User user = extractUser(authentication);
         feedPostService.deletePost(postId, user.getEmail());
         return ResponseEntity.ok("Publicación eliminada exitosamente");
     }
@@ -87,8 +104,7 @@ public class FeedPostController {
             Authentication authentication,
             @PathVariable UUID postId,
             @Valid @RequestBody FeedCommentRequestDTO request) {
-        User user = (User) authentication.getPrincipal();
-        assert user != null;
+        User user = extractUser(authentication);
         return ResponseEntity.ok(feedPostService.addComment(postId, user.getEmail(), request));
     }
 
@@ -105,8 +121,7 @@ public class FeedPostController {
     public ResponseEntity<String> deleteComment(
             Authentication authentication,
             @PathVariable UUID commentId) {
-        User user = (User) authentication.getPrincipal();
-        assert user != null;
+        User user = extractUser(authentication);
         feedPostService.deleteComment(commentId, user.getEmail());
         return ResponseEntity.ok("Comentario eliminado exitosamente");
     }
@@ -116,10 +131,11 @@ public class FeedPostController {
     @PatchMapping("/{postId}/important")
     public ResponseEntity<FeedPostResponseDTO> toggleImportant(
             Authentication authentication,
-            @PathVariable UUID postId) {
-        User user = (User) authentication.getPrincipal();
-        assert user != null;
-        return ResponseEntity.ok(feedPostService.toggleImportant(postId, user.getEmail()));
+            @PathVariable UUID postId,
+            @RequestBody(required = false) FeedPostImportantRequestDTO request) {
+        User user = extractUser(authentication);
+        Boolean requestedImportant = request != null ? request.getIsImportant() : null;
+        return ResponseEntity.ok(feedPostService.toggleImportant(postId, user.getEmail(), requestedImportant));
     }
 
     @Operation(summary = "Obtener las publicaciones importantes fijadas de un usuario")
@@ -128,8 +144,7 @@ public class FeedPostController {
     public ResponseEntity<List<FeedPostResponseDTO>> getImportantPostsByUser(
             Authentication authentication,
             @PathVariable UUID authorUserId) {
-        User user = (User) authentication.getPrincipal();
-        assert user != null;
+        User user = extractUser(authentication);
         return ResponseEntity.ok(feedPostService.getImportantPostsByUser(authorUserId, user.getEmail()));
     }
 }
